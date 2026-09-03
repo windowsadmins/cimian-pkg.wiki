@@ -1,0 +1,1 @@
+Wiki initialized. Content is being written.
