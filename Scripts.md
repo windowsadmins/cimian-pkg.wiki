@@ -31,8 +31,7 @@ scripts/
   uninstall.ps1
 ```
 
-Files matching a phase's glob are sorted by filename (ordinal,
-case-insensitive) and concatenated into **one** script per phase at build time.
+Files matching a phase's glob are sorted by filename and concatenated into **one** script per phase at build time.
 Each contributing file is preceded by a comment line naming it:
 
 ```powershell
@@ -44,10 +43,8 @@ they share scope. A variable or function defined in `postinstall01` is visible
 in `postinstall02`. There is no isolation between them — and equally, an
 `exit 1` in the first one ends the whole phase.
 
-Zero-padding your numbers matters: `preinstall2.ps1` sorts before
-`preinstall10.ps1` correctly by ordinal comparison, but `preinstall2.ps1` also
-sorts *after* `preinstall10.ps1` would if you mixed widths inconsistently. Use
-`01`, `02`, `10`.
+Numbers in filenames are compared character by character, not as numbers, so
+`preinstall10.ps1` sorts before `preinstall2.ps1`. Zero-pad (`01`, `02`, `10`).
 
 ### The uninstall glob differs between formats
 
@@ -84,27 +81,24 @@ cmd.exe /c ""<psExe>" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "
 
 `-NoProfile` means no profile scripts run. `-NonInteractive` means anything that
 prompts will fail rather than hang. `-ExecutionPolicy Bypass` means execution
-policy is not a factor. The `cmd.exe` wrapper exists solely to redirect stdout
-and stderr into the sidecar log — `ws.Run` goes straight to `CreateProcess`,
-which has no redirection of its own, and the window is hidden, so console output
-would otherwise be lost.
+policy is not a factor. The `cmd.exe` wrapper exists to redirect stdout and
+stderr into the sidecar log; the window is hidden, so console output would
+otherwise be lost.
 
 ## How the script gets to the endpoint
 
 The combined script is not a file in the MSI's payload. It is base64-encoded
-(UTF-8 **with** a BOM) and embedded as a chunked string literal inside a
-VBScript custom action. At install time the VBScript decodes it via
-`Msxml2.DOMDocument.6.0` and `ADODB.Stream`, writes it to
-`%TEMP%\cimian-<ActionName>-<ticks>.ps1`, runs it, and deletes it.
+(UTF-8 **with** a BOM) and stored in the MSI's `Binary` table, in a row named
+after its custom action. The action launches PowerShell directly with a short
+bootstrap that reads that row through the `WindowsInstaller.Installer` COM
+object, writes the script to `%TEMP%\cimian-<Action>-<random>.ps1`, runs it,
+copies the log and deletes the temp files.
 
 The BOM matters: without it, PowerShell 5.1 invoked with `-File` falls back to
 the system ANSI code page and mis-parses non-ASCII content.
 
-The chunking matters too — it is the reason arbitrarily large scripts work. The
-earlier `-EncodedCommand` approach put the whole base64 on one line and hit three
-limits at once (VBScript's ~1022-char source line limit, `CreateProcess`'s
-32,767-char command line, and `cmd.exe`'s 8,191). The temp-file approach passes
-only a short path on the command line.
+No VBScript is involved, so packages install on Windows Sandbox and on images
+where the VBScript feature has been removed.
 
 ## Environment and variables available to your script
 
@@ -112,7 +106,9 @@ only a short path on the command line.
 
 A header is inserted into every combined script, at a syntactically legal
 position (after comments, `#Requires`, attributes, `using` statements and any
-leading `param()` block):
+leading `param()` block). Do not use a `param()` block in preinstall scripts of
+packages that ship an `.exe`, or in any file after the first of a phase: other
+code ends up ahead of it and the build fails to parse the script.
 
 | Variable | Value |
 |---|---|
@@ -137,7 +133,8 @@ Set by the custom action before PowerShell launches:
 | `CIMIAN_PHASE` | `install` or `uninstall` |
 | `CIMIAN_VERSION` | The MSI `ProductVersion` (the three-field converted version, not the full one) |
 
-`CIMIAN_PHASE` is derived purely from whether `REMOVE="ALL"`. There is no
+`CIMIAN_PHASE` is `install` for preinstall and postinstall and `uninstall` for
+uninstall. There is no
 "upgrade" or "fresh install" phase value — cimipkg MSIs do not participate in
 version-gated major upgrades, so those distinctions never existed in a
 meaningful form.
@@ -155,20 +152,17 @@ build paths from `$payloadRoot` or an absolute path. A script that does
 |---|---|
 | `preinstall` | **Fails the custom action, which fails the install.** msiexec surfaces it as 1603 (or 1720 with the "a script required for this install to complete could not be run" wording) |
 | `postinstall` | **Fails the custom action, which fails the install.** Because the action is sequenced before `InstallFinalize`, the whole install rolls back cleanly |
-| `uninstall` | **Ignored.** The exit-code check only fires when the phase is `install`, so a broken uninstall script cannot wedge a removal |
+| `uninstall` | **Ignored.** The action carries the continue flag, so a broken uninstall script cannot wedge a removal |
 
 This is deliberate. A failing install-phase script must produce a real failure so
 the managing client records a failed install, rather than a phantom success that
 install checks then contradict forever.
 
-Two conditions are indistinguishable from "the script exited non-zero", because
-both seed the same sentinel: the script could not be staged to disk at all, and
-PowerShell could not be started. Both are logged distinctly in the msiexec
-verbose log — look for `failed to stage temp script` or
-`failed to start powershell`.
+When an action fails, check its return value in the msiexec log and read the
+sidecar log for the phase.
 
-Note also that the custom actions are written **without** the
-`msidbCustomActionTypeContinue` flag. There is no "keep going on error" mode.
+Only the uninstall action carries `msidbCustomActionTypeContinue` (+64);
+preinstall and postinstall do not.
 
 ### Making a script that should not fail the install
 
@@ -195,14 +189,13 @@ Everything the script writes to stdout and stderr is captured.
 | `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\preinstall.log` | Full captured output of the preinstall phase |
 | `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\postinstall.log` | Full captured output of the postinstall phase |
 | `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\uninstall.log` | Full captured output of the uninstall phase |
-| The msiexec verbose log | The **first 200 lines** of the same output, each prefixed `CimianPostinstall \| `, then a truncation notice |
 
-`<ProductName>` is `product.name` with the characters NTFS rejects
-(`\ / : * ? " < > |`) replaced by underscores. The directory is created level by
-level; failures to create it or to copy the log are non-fatal, because
-`Session.Log` already has the output.
+`<ProductName>` is `product.name` with the characters `\ / : * ? " < > | { }`
+replaced by underscores. The directory is created after the script finishes;
+failing to create it or to copy the log does not fail the action.
 
-To get the msiexec-side view:
+Script output is not written to the msiexec log. The log shows the action and
+its return code:
 
 ```powershell
 msiexec /i "build\AcmeAgent-2026.09.03.msi" /qn /l*v "$env:TEMP\acme-install.log"
@@ -237,9 +230,10 @@ regardless of how the MSI was launched.
 
 ## Automatic lock release for payload executables
 
-If the payload contains at least one `.exe`, cimipkg injects a preamble at the
-top of the preinstall action — even when you have written no preinstall script
-at all. For each payload `.exe` name it:
+If the payload contains at least one `.exe` and `scripts/` contains at least one
+`.ps1` (any phase), cimipkg injects a preamble at the top of the preinstall
+action, even when there is no preinstall script of your own. A package with no
+`.ps1` scripts gets no lock release. For each payload `.exe` name it:
 
 - stops scheduled tasks whose action executes that binary, and
 - kills running instances of that binary located under `%ProgramFiles%` or
@@ -251,7 +245,11 @@ reboot: the registration and receipt advance while the on-disk `.exe` stays
 stale, and the item loops forever.
 
 The names are baked in at build time from the payload. Nothing is configurable
-here — if you ship an `.exe`, you get this behaviour.
+here.
+
+The preamble sets `$ErrorActionPreference = 'SilentlyContinue'`, and that setting
+carries into your preinstall script. Set `$ErrorActionPreference` yourself if you
+need errors to stop the script.
 
 ## Placeholder substitution in scripts
 

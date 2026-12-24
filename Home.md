@@ -9,8 +9,8 @@ It is the Windows counterpart of **[munkipkg](https://github.com/munki/munki-pkg
 The design contract is deliberately the same one `pkgbuild` + `/usr/sbin/installer`
 gives you on macOS: every install runs the preinstall script, lays down the
 payload, and runs the postinstall script — consistently, every time. On Windows
-that means cimipkg builds MSI databases directly through the
-`WixToolset.Dtf.WindowsInstaller` API and steers clear of Windows Installer's
+that means cimipkg builds MSI databases directly through its own interop layer
+over `msi.dll` (`Services/Msi/`) and steers clear of Windows Installer's
 stateful upgrade/repair machinery. There is no WiX compiler, no XML schema, and
 no `msiexec` involvement at build time.
 

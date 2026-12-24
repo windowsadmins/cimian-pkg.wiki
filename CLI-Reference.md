@@ -25,7 +25,7 @@ and exits 1. A directory without `build-info.yaml` throws
 | `--nupkg` | — | switch | off | Build a Chocolatey-compatible `.nupkg` instead of an `.msi` |
 | `--pkg` | — | switch | off | Build the legacy `.pkg` (zip) format. **Deprecated** — the source marks it for removal |
 | `--intunewin` | — | switch | off | After the package is built, also wrap it as `.intunewin`. Works with both `.msi` and `.nupkg` |
-| `--env <path>` | `-e` | string | auto-detect `.env` in the project directory | Path to the `.env` file used for `${NAME}` substitution |
+| `--env <path>` | `-e` | string | auto-detect `.env` in the project directory | Path to the `.env` file used for `${NAME}` substitution. A path that does not exist is silently ignored, with no fallback to the project `.env` |
 | `--sign-cert <subject>` | — | string | — | Certificate subject substring. Overrides `signing_certificate` |
 | `--sign-thumbprint <sha1>` | — | string | — | Certificate SHA-1 thumbprint. Overrides `signing_thumbprint`. Takes precedence over a subject |
 | `--skip-import` | — | switch | off | Suppress the post-build prompt offering to run `cimiimport` |
@@ -55,7 +55,7 @@ So `cimipkg --create foo --nupkg bar` scaffolds `foo` and never builds anything.
 | none | `.msi` |
 | `--nupkg` | `.nupkg` |
 | `--pkg` | `.pkg` |
-| `--pkg --nupkg` | `.nupkg` — `--nupkg` is checked first in the format branch, but the `--pkg` flag is checked first for the *build* branch, so this combination is ambiguous. Do not use both |
+| `--pkg --nupkg` | `.pkg` (the version is parsed as for nupkg). Do not use both |
 
 Only one package is ever produced per invocation. `--intunewin` is additive
 rather than a format of its own.
@@ -76,6 +76,11 @@ Note that a non-zero exit from `cimiimport` (launched by the post-build prompt)
 is logged as a warning and does **not** change cimipkg's exit code — the package
 was built successfully either way. Likewise a missing `IntuneWinAppUtil.exe`
 logs a warning and exits 0.
+
+External tools are bounded. `makecab`, `signtool`, `nuget` and
+`IntuneWinAppUtil` are killed after 5 minutes and treated as failed. `cimiimport`
+is killed after 10 minutes, and cimipkg then exits 1 although the package was
+built.
 
 ## Environment variables
 

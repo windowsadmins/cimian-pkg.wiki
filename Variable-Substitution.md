@@ -46,7 +46,8 @@ valid PowerShell. See [When a placeholder does not resolve](#when-a-placeholder-
 ### The `.env` file
 
 If `--env <path>` is given, that file is used. Otherwise cimipkg looks for
-`.env` in the project directory and uses it if present.
+`.env` in the project directory and uses it if present. A `--env` path that does
+not exist is silently ignored, with no fallback to the project `.env`.
 
 Parsing is deliberately simple, line by line:
 
@@ -142,6 +143,7 @@ Only these. A `${NAME}` anywhere else in the YAML stays literal.
 | `product.name` |
 | `product.identifier` |
 | `product.description` |
+| `product.architecture` |
 | `install_location` |
 | `install_arguments` |
 | `uninstall_arguments` |
@@ -224,31 +226,39 @@ The literal token flows into whatever the field feeds:
   `Invalid version format` and the build fails. This is the one case that fails
   loudly.
 - Unresolved in `install_location`: the literal `${...}` becomes a path segment
-  and you get a directory literally named with the placeholder text.
+  and you get a directory literally named with the placeholder text. If the
+  whole value is unresolved, the build fails because it is not an absolute path.
 - Unresolved in `upgrade_code`: `Guid.Parse` throws and the build fails.
 
 ### How to protect yourself
 
 There is no built-in strict mode, so check for leftovers yourself. On a built
-MSI, decode the embedded manifest:
+MSI, decode the embedded manifest (this covers manifest fields, not script
+bodies):
 
 ```powershell
-$db = New-Object -ComObject WindowsInstaller.Installer
-$session = $db.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$db,@("build\AcmeAgent-2026.09.03.msi",0))
+$installer = New-Object -ComObject WindowsInstaller.Installer
+$db = $installer.GetType().InvokeMember('OpenDatabase','InvokeMethod',$null,$installer,@((Resolve-Path "build\AcmeAgent-2026.09.03.msi").Path,0))
+$view = $db.GetType().InvokeMember('OpenView','InvokeMethod',$null,$db,@("SELECT Value FROM Property WHERE Property='CIMIAN_PKG_BUILD_INFO'"))
+$null = $view.GetType().InvokeMember('Execute','InvokeMethod',$null,$view,$null)
+$record = $view.GetType().InvokeMember('Fetch','InvokeMethod',$null,$view,$null)
+$encoded = $record.GetType().InvokeMember('StringData','GetProperty',$null,$record,@(1))
+[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
 ```
 
-Simpler in CI: grep the sources before building, and require every placeholder
-you use to be present in the environment.
+Simpler in CI: check the scripts before building. Every script placeholder must
+be a key in `.env` or a `CIMIPKG_` environment variable.
 
 ```powershell
-$declared = Select-String -Path scripts\*.ps1,build-info.yaml -Pattern '\$\{([A-Za-z_][A-Za-z0-9_]*)\}' -AllMatches |
+$dotenv = @(if (Test-Path .env) { Get-Content .env | Where-Object { $_ -match '^\s*[^#\s][^=]*=' } | ForEach-Object { ($_ -split '=',2)[0].Trim() } })
+$used = Select-String -Path scripts\*.ps1 -Pattern '\$\{([A-Za-z_][A-Za-z0-9_]*)\}' -AllMatches |
     ForEach-Object { $_.Matches } | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique
-$missing = $declared | Where-Object { -not (Test-Path "env:$_") -and $_ -notin @('TIMESTAMP','DATE','DATETIME','version') }
+$missing = $used | Where-Object { $_ -notin $dotenv -and -not ($_ -like 'CIMIPKG_*' -and (Test-Path "env:$_")) }
 if ($missing) { throw "Unresolved placeholders: $($missing -join ', ')" }
 ```
 
-Adjust that to also read your `.env`. The principle is what matters: cimipkg
-will not tell you, so your pipeline has to.
+The principle is what matters: cimipkg will not tell you, so your pipeline has
+to.
 
 ## Related pack-time protections
 
@@ -264,4 +274,6 @@ that breaks the script.
 - **Safe header injection.** The `$payloadRoot` variable header is inserted
   *after* any leading comments, `#Requires` directives, attributes, `using`
   statements and `param()` block, not blindly prepended — so a script that opens
-  with `[CmdletBinding()] param()` still parses.
+  with `[CmdletBinding()] param()` still parses. The exception: do not use a
+  `param()` block in preinstall scripts of packages that ship an `.exe`, or in
+  any file after the first of a phase.

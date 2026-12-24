@@ -10,7 +10,7 @@ format builders. Everything else is a service with one job.
 |---|---|
 | `Program` | Command-line surface, logging setup, exit code |
 | `PackageBuilder` | Orchestration: verify, clean, read manifest, load env, substitute, dispatch to a format builder, optionally wrap for Intune, optionally prompt for import |
-| `MsiBuilder` | Builds the MSI database through the DTF API, plans and embeds cabinets, writes the script custom actions |
+| `MsiBuilder` | Builds the MSI database through its own `msi.dll` interop layer (`Services/Msi/`), plans and embeds cabinets, writes the script custom actions |
 | `ChocolateyGenerator` | Generates `chocolateyInstall.ps1`, `chocolateyBeforeModify.ps1`, `chocolateyUninstall.ps1` and the `.nuspec` |
 | `ScriptProcessor` | Placeholder substitution in scripts, hook discovery and ordering, script combination, safe PowerShell header injection |
 | `PowerShellSyntax` | Pack-time parse validation of combined scripts using the real PowerShell parser |
@@ -19,7 +19,7 @@ format builders. Everything else is a service with one job.
 | `MsiVersionConverter` | Converts a version to the MSI three-field form |
 | `UpgradeCodeGenerator` | UUIDv5 derivation of `UpgradeCode` and `ComponentId`; random `ProductCode` |
 | `MsiPropertyReader` | Reads metadata back off a built MSI |
-| `MsiReceiptManager` | Reads and writes install receipts under `%ProgramData%` |
+| `MsiReceiptManager` | Receipt read/write helper; nothing in cimipkg or Cimian currently calls it |
 | `ImportPrompter` | The post-build `cimiimport` prompt, with its TTY check and timeout |
 | `ZipArchiveHelper` | Zip archive support for the deprecated `.pkg` format |
 
@@ -76,7 +76,7 @@ flowchart TD
     L --> M
     M --> N[Write launch conditions]
     N --> O{Scripts present?}
-    O -->|yes| P[Combine, substitute, inject header, sign, validate, embed as VBScript]
+    O -->|yes| P[Combine, substitute, inject header, sign, validate, store in the Binary table]
     O -->|no| Q[Commit database]
     P --> Q
     Q --> R[Write summary information stream]
@@ -103,30 +103,28 @@ flowchart TD
     C -->|yes| D[LaunchConditions aborts with a reboot message]
     C -->|no| E[FindRelatedProducts - populate PREVIOUSVERSIONSINSTALLED]
     E --> F[Costing]
-    F --> G[CimianPreinstall - immediate VBScript]
+    F --> G[CimianPreinstall - immediate]
     G --> H[InstallValidate]
     H --> I[InstallInitialize]
     I --> J[RemoveExistingProducts - retire older builds]
     J --> K[InstallFiles - extract CAB to INSTALLDIR]
     K --> L[RegisterProduct]
-    L --> M[SetCimianPostinstallData - marshal CustomActionData]
-    M --> N[CimianPostinstall - deferred, LocalSystem]
+    L --> N[CimianPostinstall - deferred, LocalSystem]
     N --> O[InstallFinalize]
 ```
 
-Each script custom action does the same five things:
+Before `CimianPreinstall`, three set-property actions pick the PowerShell
+runtime, preferring `pwsh` 7 where installed. Each script custom action then
+launches that runtime with a short bootstrap that does five things:
 
-1. Read `INSTALLDIR`, `REMOVE`, `ProductVersion` and `ProductName` — from the
-   session for the immediate action, from `CustomActionData` for the deferred
-   ones.
-2. Export `CIMIAN_INSTALLDIR`, `CIMIAN_PHASE` and `CIMIAN_VERSION` into the
+1. Export `CIMIAN_INSTALLDIR`, `CIMIAN_PHASE` and `CIMIAN_VERSION` into the
    process environment.
-3. Resolve the PowerShell runtime, preferring `pwsh` 7 where installed.
-4. Decode the embedded base64 script to `%TEMP%\cimian-<Action>-<ticks>.ps1` and
-   run it through `cmd.exe` with stdout and stderr redirected to a sidecar log.
-5. Echo up to 200 log lines into the MSI session log, copy the full log into the
-   per-package log directory, delete the temp files, and raise an error if the
-   script exited non-zero during an install.
+2. Read the base64 script from the MSI's `Binary` table through the
+   `WindowsInstaller.Installer` COM object.
+3. Write it to `%TEMP%\cimian-<Action>-<random>.ps1` and run it through
+   `cmd.exe` with stdout and stderr redirected to a sidecar log.
+4. Copy the log into the per-package log directory and delete the temp files.
+5. Exit with the script's exit code.
 
 ## State on disk
 
@@ -153,34 +151,22 @@ keys, no `%ProgramData%` state, no user configuration file.
 | `<install_location>` | The payload tree, for copy-type packages |
 | `%TEMP%\p_<guid>` | The staged payload, for installer-type packages |
 | `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\` | `preinstall.log`, `postinstall.log`, `uninstall.log` |
-| `%ProgramData%\ManagedInstalls\Receipts\<identifier>.yaml` | An install receipt, when a managing client writes one |
 | `HKLM\SOFTWARE\Cimian\Packages` value `ScriptPackage` | The marker for payload-free packages — shared, not per-package |
 | Standard MSI registration | Under the usual `Uninstall` and Installer hives, hidden from Programs and Features for installer-type packages |
 
-The receipt format is a small YAML document with `product` (name, version,
-identifier, developer), `msi` (product code, upgrade code, MSI version, full
-version) and `install` (date, method, install location) blocks. It exists
-because the Windows Installer registry is inconsistent enough that a
-tool-controlled record is worth keeping alongside it.
-
 ## Design decisions worth knowing
 
-**Direct DTF, not WiX.** MSI tables are written with SQL through
-`WixToolset.Dtf.WindowsInstaller`. No `candle`, no `light`, no `.wxs`. That is
-what makes "no WiX Toolset required" true, and it is why the whole build is a
-single self-contained executable.
+**Direct `msi.dll`, not WiX.** MSI tables are written with SQL through cimipkg's
+own interop layer (`Services/Msi/`). No `candle`, no `light`, no `.wxs`. That is
+what makes "no WiX Toolset required" true.
 
-**VBScript custom actions, not a managed CA DLL.** A Type 38 inline VBScript in
-the `Target` column has no external dependency, works inside the msiexec
-sandbox, and needs nothing installed on the endpoint. `Msxml2.DOMDocument.6.0`
-and `ADODB.Stream` have been in the Windows base image since XP.
+**Exe custom actions, not VBScript or a managed CA DLL.** Each script action
+launches `powershell.exe` or `pwsh.exe` directly, so nothing extra is needed on
+the endpoint. Windows is removing VBScript, and an image without it fails every
+VBScript action with error 2738.
 
-**Base64 in chunked string concatenations, not `-EncodedCommand`.** A single
-inline command line hit three limits simultaneously — VBScript's ~1022-char
-source line, `CreateProcess`'s 32,767-char command line, and `cmd.exe`'s 8,191 —
-and silently no-opped the custom action for any non-trivial script. Building the
-base64 from many 800-char chunks and passing only a short temp path sidesteps all
-three.
+**Scripts in the `Binary` table.** The command line carries only the short
+bootstrap, so script size is not limited by command-line length.
 
 **Synthetic file versions.** Stamping the package version onto unversioned
 payload files is what makes the MSI authoritative for its payload. Without it,

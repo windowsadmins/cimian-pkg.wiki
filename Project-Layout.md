@@ -82,27 +82,21 @@ empty, and empty directories are therefore never created at the destination.
 
 ### The install_location contract
 
-`install_location` is where the payload goes. Its behaviour splits into three
-cases, and the third one surprises people.
+`install_location` is where the payload goes. Any absolute drive path is
+honoured.
 
 | `install_location` | Result |
 |---|---|
-| Under `%ProgramFiles%` | Mapped to the MSI `ProgramFiles64Folder` known folder plus the remaining path segments. The path resolves correctly on any drive letter |
+| Under `%ProgramFiles%` | Mapped to the MSI `ProgramFiles64Folder` known folder plus the remaining path segments |
+| Under `%ProgramFiles(x86)%` | Mapped to `ProgramFilesFolder` plus the remaining path segments |
 | Under `%ProgramData%` | Mapped to `CommonAppDataFolder` plus the remaining path segments |
-| Anywhere else | **Only the last path segment is kept, and it is placed under `ProgramFiles64Folder`** |
+| Any other absolute path | Rooted on its own drive: `C:\Tools\Acme` installs to `C:\Tools\Acme` |
+| Relative, or containing `.` or `..` segments | The build fails with `install_location '<value>' is not an absolute path` |
 | Omitted / empty, with a payload | Installer-type. Payload is staged to a temp directory and it is your scripts' job to deploy it |
 
-That third row is load-bearing. `install_location: C:\Tools\Acme` does **not**
-install to `C:\Tools\Acme` — cimipkg keeps `Acme` and the MSI installs to
-`C:\Program Files\Acme`. Windows Installer resolves destinations through known
-folders, and cimipkg only knows how to root a path at `ProgramFiles64Folder` or
-`CommonAppDataFolder`.
-
-If you need files somewhere else — `C:\Tools`, a user profile, a network-derived
-path — do not use `install_location`. Leave it empty so the payload stages to a
-temp directory, and copy the files where you want them from a `postinstall.ps1`
-using `$payloadRoot`. The [Cookbook](Cookbook) has a worked example of exactly
-this.
+A user profile is per-user and cannot be named as one `install_location`. Stage
+the files and fan them out from a `postinstall.ps1` using `$payloadRoot`; the
+[Cookbook](Cookbook) has a worked example.
 
 An `install_location` that is *exactly* a known-folder root (`C:\Program Files`,
 `C:\ProgramData`) is handled: `INSTALLDIR` is created pointing at the root

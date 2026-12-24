@@ -118,8 +118,10 @@ temp directory, then drive the vendor installer from the postinstall.
 ```text
 acme-vendor-app/
 ├── build-info.yaml
-└── payload/
-    └── VendorApp-14.2.1-x64.msi
+├── payload/
+│   └── VendorApp-14.2.1-x64.msi
+└── scripts/
+    └── postinstall.ps1
 ```
 
 `build-info.yaml`:
@@ -142,6 +144,7 @@ $installer = Get-ChildItem -LiteralPath $payloadRoot -Filter '*.msi' | Select-Ob
 if (-not $installer) { throw "No vendor MSI found in $payloadRoot" }
 
 $log = Join-Path $env:ProgramData 'ManagedInstalls\logs\packages\VendorApp\vendor-msi.log'
+New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
 $args = @('/i', "`"$($installer.FullName)`"", '/qn', '/norestart', 'ALLUSERS=1', 'ACCEPT_EULA=1', '/l*v', "`"$log`"")
 
 $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $args -Wait -PassThru -NoNewWindow
@@ -228,8 +231,8 @@ HKLM writes in the postinstall.
 
 ## 5. Delivering files into every user profile
 
-MSI cannot deliver payload into user profiles — `install_location` only maps to
-`ProgramFiles64Folder` or `CommonAppDataFolder`. The pattern is: stage the files
+User profiles are per-user and cannot be named as one `install_location`. The
+pattern is: stage the files
 somewhere machine-wide, then have a postinstall fan them out.
 
 ```text
@@ -284,8 +287,8 @@ exit 0
 Two things to understand about this pattern.
 
 It only covers profiles that exist **at install time**. To cover future users,
-also copy into `C:\Users\Default` — the template Windows copies for each new
-profile — by adding `Default` to the loop instead of skipping it.
+copy to `C:\Users\Default` explicitly — the template Windows copies for each new
+profile. It is hidden, so `Get-ChildItem` without `-Force` does not list it.
 
 The script runs as `LocalSystem`, which can write anywhere under `C:\Users` but
 has no user hive loaded. If you need `HKCU`, you must load each user's

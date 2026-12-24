@@ -48,7 +48,9 @@ Note that only the calendar shape is validated, not the actual calendar —
 | MSI three-field | The MSI `ProductVersion` property, and the synthetic `File.Version` on unversioned payload files |
 
 For date-based versions the original preserves zero-padding
-(`2026.09.03`), while the nupkg normalized form strips it (`2026.9.3`) because
+(`2026.09.03`). In `.nupkg` and `.pkg` filenames the fourth component is read as
+a number, so HHMM `0905` becomes `905` and `0000` is dropped. The nupkg
+normalized form strips the zero-padding (`2026.9.3`) because
 NuGet wants numeric components. Build metadata (`+abc123`) is preserved in the
 original but dropped from the NuGet form, which ignores it anyway.
 
@@ -124,6 +126,10 @@ Each component is clamped to its field limit — major and minor to 255, patch t
 | `6000.5.4` | `255.5.4` |
 | `1.2` | `1.2.0` |
 
+A four-digit major such as `6000.5.4` passes parsing, but the MSI converter
+currently reads it as a date and emits an out-of-range `ProductVersion`
+(`4000.5.4`), so do not ship an MSI with such a version.
+
 Clamping is silent. If you ship a major version above 255, every build from 256
 onward reports `255` and MSI-level version comparison is meaningless for you —
 another reason cimipkg does not gate on version.
@@ -132,9 +138,8 @@ another reason cimipkg does not gate on version.
 
 If the string matches neither the date nor the semantic pattern but is already a
 valid two- or three-field MSI version, it is used as-is. Otherwise the converter
-returns `1.0.0`. Note this converter is more permissive than `VersionParser`,
-which runs first — in practice `VersionParser` has already rejected anything
-unusable before conversion happens.
+returns `1.0.0`. A single-component version such as `5` is accepted by
+`VersionParser` but becomes `ProductVersion` `1.0.0`; use at least `X.Y`.
 
 ## Synthetic file versions
 

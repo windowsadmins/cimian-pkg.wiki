@@ -8,7 +8,7 @@ Split into build-time failures (cimipkg exits 1) and install-time failures
 | Log | Path | Contains |
 |---|---|---|
 | Build output | stdout / stderr | Add `--verbose` for debug detail and stack traces |
-| MSI verbose log | Wherever you point `/l*v` | The full install sequence, plus up to 200 lines of each script's output |
+| MSI verbose log | Wherever you point `/l*v` | The full install sequence, with each script action and its return code. No script output |
 | Script sidecar logs | `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\{preinstall,postinstall,uninstall}.log` | The **complete** captured stdout and stderr of each phase |
 
 Always install with a verbose log when diagnosing:
@@ -23,9 +23,8 @@ Then:
 Select-String -Path "$env:TEMP\acme.log" -Pattern 'CimianPreinstall|CimianPostinstall|CimianUninstall'
 ```
 
-The sidecar log is the better source for script output — the msiexec log is
-truncated at 200 lines per action, marked with
-`... output truncated at 200 lines`.
+Script output is not written to the msiexec log. The log shows the action and
+its return code; read the sidecar log for the output.
 
 ---
 
@@ -41,8 +40,7 @@ wrong level of a nested tree. Only `build-info.yaml` is looked for — not
 
 ### `product.name is required` / `product.identifier is required`
 
-**Cause.** The key is missing, empty, or — commonly — resolved to empty by an
-unresolved placeholder chain.
+**Cause.** The key is missing or empty in the YAML.
 
 **Fix.** Set both. They are the only required keys.
 
@@ -63,7 +61,9 @@ like `2026.13.05`.
 
 **Fix.** Correct the date. Note that a four-digit major outside 2000–2100 is not
 treated as a date at all and falls through to semantic parsing, so `6000.5.4` is
-accepted (and clamped to `255.5.4` for the MSI).
+accepted (and clamped to `255.5.4` for the MSI). The MSI converter currently
+emits an out-of-range `ProductVersion` (`4000.5.4`) for this version, so do not
+ship an MSI with it.
 
 ### `build-info 'supersedes' contains a value that is not a GUID: '<value>'`
 
@@ -157,7 +157,7 @@ Work through these:
 |---|---|
 | Scripts did not run at all | Only `*.ps1` directly in `scripts/` are hooks. A `scripts/` directory of `.cmd` files produces an MSI with no script actions |
 | One script was skipped | It did not match `preinstall*.ps1`, `postinstall*.ps1` or `uninstall*.ps1`, or it lives in a subdirectory of `scripts/` |
-| Scripts ran in the wrong order | Filenames sort ordinally. Zero-pad: `01`, `02`, `10` |
+| Scripts ran in the wrong order | Filenames sort by name, not by number. Zero-pad: `01`, `02`, `10` |
 | Payload is missing | An empty `payload/`, or only empty subdirectories, counts as no payload. Empty directories are never created at the destination |
 | `uninstall01.ps1` ignored in a nupkg build | The nupkg path looks for exactly `uninstall.ps1` |
 | A `build-info.yaml` key had no effect | Unmatched properties are ignored silently. Check spelling against [Configuration](Configuration) |
@@ -177,8 +177,8 @@ The most common reasons a placeholder does not resolve:
 - The variable is in the process environment but **not** prefixed with
   `CIMIPKG_`. Script substitution only sees `.env` entries and `CIMIPKG_`-prefixed
   variables. The manifest sees the whole environment, but scripts do not.
-- The `.env` entry exists but the value is empty — an empty value is skipped and
-  resolution falls through.
+- The `.env` entry exists but the value is empty. A manifest field skips it and
+  falls through; a script gets an empty string.
 - The `.env` line has no `=`, or `=` at position 0, so it was skipped entirely.
 - A built-in token was used in a script. `${TIMESTAMP}`, `${DATE}`,
   `${DATETIME}` and `${version}` are manifest-only.
@@ -204,15 +204,7 @@ records a real failure rather than a phantom success.
 Get-Content "$env:ProgramData\ManagedInstalls\logs\packages\AcmeAgent\postinstall.log"
 ```
 
-In the msiexec log, look for one of these three lines to distinguish the cases:
-
-| Log line | Meaning |
-|---|---|
-| `<Action>: powershell exit code N` | The script ran and exited N |
-| `<Action>: failed to stage temp script: ...` | The base64 could not be decoded or written to `%TEMP%` |
-| `<Action>: failed to start powershell: ...` | `ws.Run` could not start the process |
-
-The last two both surface as an effective exit code of -1.
+In the msiexec log, check the action's return value.
 
 Remember PowerShell's exit code reflects the last native command unless you set
 it. End scripts with an explicit `exit 0`.
@@ -239,8 +231,8 @@ If you must ship a package that ignores this, rebuild it with
 
 ### 1720, "a script required for this install to complete could not be run"
 
-**Cause.** The VBScript custom action itself failed. In practice this is almost
-always the script exiting non-zero and raising, or a permissions problem in an
+**Cause.** A script custom action failed. Check the action's return value in the
+msiexec log and the sidecar log. A common case is a permissions problem in an
 immediate preinstall.
 
 **Fix.** Note the context difference. The **preinstall** action is immediate and
@@ -266,7 +258,8 @@ windowless service there is no dialog to show, so it sits through a ~110-second
 timeout.
 
 **Fix.** This is what the preinstall action at sequence 1398 exists to prevent.
-Payload `.exe` files get an auto-injected lock-release preamble that stops
+When `scripts/` holds at least one `.ps1`, payload `.exe` files get an
+auto-injected lock-release preamble that stops
 matching scheduled tasks and kills running instances under `%ProgramFiles%`. If
 your binary lives elsewhere, or is held by a *service* rather than a scheduled
 task, stop it explicitly in a `preinstall.ps1`:
@@ -298,7 +291,8 @@ instead.
 replacement with `MoveFileEx` until the next reboot. Registration and receipts
 advance while the on-disk binary does not, and the item loops forever.
 
-**Fix.** The auto-injected lock release covers scheduled tasks and processes
+**Fix.** The auto-injected lock release, present when `scripts/` holds at least
+one `.ps1`, covers scheduled tasks and processes
 under `%ProgramFiles%`. Anything outside that scope — a service, a binary
 installed elsewhere — needs an explicit stop in `preinstall.ps1`.
 
@@ -328,16 +322,6 @@ is worse than one.
 
 The package is still installed and still visible to MSI tooling reading the
 registry. Only the Programs and Features UI hides it.
-
-### Payload went to the wrong directory
-
-**Cause.** `install_location` is not under `%ProgramFiles%` or `%ProgramData%`.
-In that case **only the last path segment is kept and it is placed under
-`C:\Program Files`** — `C:\Tools\Acme` installs to `C:\Program Files\Acme`.
-
-**Fix.** Either use a path under one of the two supported roots, or empty
-`install_location` and copy from a postinstall using `$payloadRoot`. See
-[Project Layout](Project-Layout).
 
 ### A script cannot find a file it expects
 
@@ -373,8 +357,8 @@ Two legitimate reasons:
 - **The nupkg path looked for `uninstall.ps1` exactly.** A file named
   `uninstall01.ps1` is picked up for MSI builds but ignored for `--nupkg`.
 
-Also note a failing uninstall script is silently tolerated — the exit-code check
-only fires during an install phase — so an uninstall script that errors out
+Also note a failing uninstall script is silently tolerated — the uninstall action
+carries the continue flag — so an uninstall script that errors out
 halfway leaves no failure signal. Check
 `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\uninstall.log`.
 

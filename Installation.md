@@ -30,8 +30,7 @@ Windows SDK. Which ones you need depends on what you are building.
 | `IntuneWinAppUtil.exe` | `--intunewin` only | Microsoft Win32 Content Prep Tool | Warning logged, `.intunewin` step skipped, build still succeeds |
 
 MSI construction itself needs nothing else — the Windows Installer database is
-written through the `WixToolset.Dtf.WindowsInstaller` managed API bundled into
-the binary. There is no WiX compiler dependency and `msiexec` is never invoked
+written through cimipkg's own interop layer over `msi.dll` (`Services/Msi/`). There is no WiX compiler dependency and `msiexec` is never invoked
 at build time.
 
 ## Install methods
@@ -51,7 +50,7 @@ Expand-Archive -Path "$env:TEMP\cimipkg.zip" -DestinationPath "C:\Program Files\
 Add that directory to the machine `PATH`:
 
 ```powershell
-[Environment]::SetEnvironmentVariable('Path', $env:Path + ';C:\Program Files\Cimian', 'Machine')
+[Environment]::SetEnvironmentVariable('Path', [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';C:\Program Files\Cimian', 'Machine')
 ```
 
 For arm64 hosts, substitute `cimipkg-win-arm64.zip`.

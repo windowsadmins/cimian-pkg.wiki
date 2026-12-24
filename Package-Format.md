@@ -55,19 +55,22 @@ registration clean. It does not gate scripts or payload.
 | Table | Contents |
 |---|---|
 | `Property` | Standard and Cimian-specific properties, plus user `msi_properties` |
-| `Directory` | `TARGETDIR`, the known-folder root, one row per install path segment, one row per payload subdirectory |
+| `Directory` | `TARGETDIR`, the known-folder or drive root, one row per install path segment, one row per payload subdirectory |
 | `Component` | One per payload file (`Attributes=256`, 64-bit), or one registry marker component for a payload-free package |
 | `File` | One per payload file, with a `Version` value always populated |
 | `Media` | One row per cabinet |
 | `Feature` | A single `DefaultFeature` rooted at `INSTALLDIR` |
 | `FeatureComponents` | Every component mapped to `DefaultFeature` |
-| `CustomAction` | The three script actions and their two set-property companions |
+| `CustomAction` | With scripts, the three script actions and three runtime selectors; `SetInstallRoot` for a path outside the known folders |
+| `Binary` | One row per script action, holding the base64 script |
 | `InstallExecuteSequence` | The standard actions plus the script actions |
-| `LaunchCondition`, `AppSearch`, `RegLocator`, `Signature` | The pending-reboot preflight |
+| `LaunchCondition`, `RegLocator` | The pending-reboot preflight |
+| `AppSearch` | The pending-reboot probe, plus the `pwsh` lookup when there are scripts |
+| `Signature`, `DrLocator` | With scripts, two rows each to locate `pwsh.exe` |
 | `Upgrade` | One row for the primary `UpgradeCode`, plus one per `supersedes` entry |
 | `Registry` | Only for payload-free packages, for the marker component |
 
-The `Signature` table is created but never populated. It must exist whenever
+The `Signature` table is created even when it has no rows. It must exist whenever
 `AppSearch` is sequenced: some Windows Installer engines eagerly run the
 file-locator probe while resolving `AppSearch` regardless of whether any row
 references a file signature, and with the table absent that probe fails with
@@ -111,6 +114,7 @@ cimipkg to invoke repair itself.
 | `CIMIAN_PKG_IDENTIFIER` | `product.identifier` |
 | `CIMIAN_PKG_FULL_VERSION` | The original, unconverted version string |
 | `CIMIAN_PKG_BUILD_INFO` | The whole `build-info.yaml`, serialized after substitution, **base64-encoded** |
+| `CIMIAN_PKG_SCRIPT_FORMAT` | `2`, on packages with scripts: they are carried in the `Binary` table |
 
 `CIMIAN_PKG_BUILD_INFO` is the signal downstream readers use to recognize a
 cimipkg-built MSI. It must stay present. It is base64-encoded so the value stays
@@ -136,14 +140,16 @@ Simpler: use [pkg-inspector](https://github.com/windowsadmins/pkg-inspector).
 | Subject | `product.name` |
 | Author | `product.developer`, or `Cimian` |
 | Comments | `product.description`, or `<name> installer` |
-| Template | `x64;1033` |
+| Template | `x64;1033`, or `Arm64;1033` |
 | Revision number (package code) | A fresh GUID, **new on every build** |
 | Creating application | `cimipkg` |
-| Page count | `200` — minimum installer version 2.0 |
+| Page count | `200` (x64) or `500` (arm64) — minimum installer version |
 | Word count | `2` — compressed source files, CAB embedded |
 | Security | `2` — read-only recommended |
 
-The platform is always `x64;1033`. There is no 32-bit or arm64 MSI output.
+Template is `x64;1033` (page count 200) by default, or `Arm64;1033` (page count
+500) when `product.architecture` is `arm64` or `aarch64`. There is no 32-bit
+output.
 
 ## Install execute sequence
 
@@ -152,9 +158,13 @@ The platform is always `x64;1033`. There is no 32-bit or arm64 MSI output.
 | 50 | `AppSearch` | — |
 | 100 | `LaunchConditions` | — |
 | 200 | `FindRelatedProducts` | — |
+| 790 | `SetInstallRoot` | only for a path outside the known folders |
 | 800 | `CostInitialize` | — |
 | 900 | `FileCost` | — |
 | 1000 | `CostFinalize` | — |
+| 1390 | `SetCimianPsExe` | with scripts |
+| 1391 | `SetCimianPsExePreview` | `CIMIAN_PWSH7PREVIEW` |
+| 1392 | `SetCimianPsExe7` | `CIMIAN_PWSH7` |
 | 1398 | `CimianPreinstall` | `NOT (REMOVE="ALL")` |
 | 1400 | `InstallValidate` | — |
 | 1500 | `InstallInitialize` | — |
@@ -167,8 +177,6 @@ The platform is always `x64;1033`. There is no 32-bit or arm64 MSI output.
 | 6100 | `RegisterProduct` | — |
 | 6300 | `PublishFeatures` | — |
 | 6400 | `PublishProduct` | — |
-| 6450 | `SetCimianPostinstallData` | `NOT (REMOVE="ALL")` |
-| 6460 | `SetCimianUninstallData` | `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE` |
 | 6500 | `CimianPostinstall` | `NOT (REMOVE="ALL")` |
 | 6510 | `CimianUninstall` | `REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE` |
 | 6600 | `InstallFinalize` | — |
@@ -196,29 +204,24 @@ Several placements are load-bearing:
 
 | Action | Type | Meaning |
 |---|---|---|
-| `CimianPreinstall` | 38 | Inline VBScript in the `Target` column, immediate |
-| `CimianPostinstall` | 3110 | 38 + 1024 (deferred) + 2048 (no-impersonate) |
-| `CimianUninstall` | 3110 | Same |
-| `SetCimianPostinstallData` | 51 | Set-property; `Source` is the property name, `Target` is the formatted data |
-| `SetCimianUninstallData` | 51 | Same |
+| `CimianPreinstall` | 50 | Run the exe named by the `CIMIAN_PSEXE` property, immediate |
+| `CimianPostinstall` | 3122 | 50 + 1024 (deferred) + 2048 (no-impersonate) |
+| `CimianUninstall` | 3186 | 3122 + 64 (continue) |
+| `SetCimianPsExe`, `SetCimianPsExePreview`, `SetCimianPsExe7` | 51 | Set `CIMIAN_PSEXE` to Windows PowerShell 5.1, then to `pwsh` 7-preview or 7 if found |
+| `SetInstallRoot` | 51 | Set the drive root for a path outside the known folders |
 
-None of them carry `+64` (`msidbCustomActionTypeContinue`). A failing
-install-phase script fails the action and, because the deferred actions run
-before `InstallFinalize`, the install rolls back cleanly.
+Only the uninstall action carries `+64` (`msidbCustomActionTypeContinue`). A
+failing preinstall or postinstall script fails the action and, because
+postinstall runs before `InstallFinalize`, the install rolls back cleanly.
 
 Deferred + no-impersonate is what lets postinstall run as `LocalSystem`
 regardless of how the MSI was launched. An immediate postinstall ran in the
 launching user's token, so a non-elevated attended double-click could not write
 HKLM and failed with 1720 — orphaning attended-provisioned devices.
 
-A deferred custom action can only read one property, `CustomActionData`. The
-Type 51 companion marshals four values into it, pipe-delimited:
-
-```text
-[INSTALLDIR]|[REMOVE]|[ProductVersion]|[ProductName]
-```
-
-None of those can contain a `|`, so the positional split round-trips safely.
+A deferred exe action's command line is formatted when the execution script is
+generated, so `[INSTALLDIR]`, `[OriginalDatabase]` and `[CIMIAN_PSEXE]` reach it
+without a `CustomActionData` companion.
 
 ## Launch conditions
 

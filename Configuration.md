@@ -51,21 +51,23 @@ block.
 | `version` | string | No | `1.0.0` | Package version. See [Versioning](Versioning) for accepted formats and normalization |
 | `identifier` | string | **Yes** | — | Reverse-DNS unique id. Seeds the deterministic `UpgradeCode` and every `ComponentId`; written to the `CIMIAN_PKG_IDENTIFIER` MSI property; is the nuspec `<id>`. Empty → build fails with `product.identifier is required in build-info.yaml` |
 | `developer` | string | No | `Unknown` in the MSI, `Cimian` in summary info | MSI `Manufacturer`, summary-info `Author`, nuspec `<authors>`/`<owners>` |
-| `description` | string | No | `<name> installer` | MSI `ARPCOMMENTS` and summary-info `Comments`; nuspec `<description>` |
+| `description` | string | No | See effect | MSI `ARPCOMMENTS` (omitted when empty) and summary-info `Comments` (default `<name> installer`); nuspec `<description>` (default `<name> package`) |
+| `architecture` | string | No | `x64` | `arm64` or `aarch64` builds an `Arm64` MSI; anything else builds `x64` |
 | `url` | string | No | — | MSI `ARPURLINFOABOUT`; nuspec `<projectUrl>` |
 | `copyright` | string | No | — | nuspec `<copyright>` only. Not written to the MSI |
 | `license` | string | No | — | nuspec `<licenseUrl>` only. Not written to the MSI |
 | `tags` | list of strings | No | — | nuspec `<tags>`, space-joined. Not written to the MSI |
 | `installer_type` | string | No | — | Marks the package as installer-type for `--nupkg` generation. Recognized values `msi` and `exe`; anything else falls through to a generic default. **Has no effect on MSI builds** |
 
-`name`, `identifier`, `version` and `description` are placeholder-expanded. The
+`name`, `identifier`, `version`, `description` and `architecture` are
+placeholder-expanded. The
 remaining `product` keys are not.
 
 ## Payload and install
 
 | Key | Type | Required | Default | Effect |
 |---|---|---|---|---|
-| `install_location` | string | Conditionally | — | Destination for `payload/`. Empty means installer-type: payload is staged to a temp directory. Required for `--nupkg` when a payload exists and the package is not installer-type; otherwise optional. See [Project Layout](Project-Layout) for the known-folder mapping and its gotcha |
+| `install_location` | string | Conditionally | — | Destination for `payload/`. Empty means installer-type: payload is staged to a temp directory. Required for `--nupkg` when a payload exists and the package is not installer-type; otherwise optional. See [Project Layout](Project-Layout) for how paths are mapped |
 | `postinstall_action` | string | No | `none` | One of `none`, `logout`, `restart`/`reboot`, `shutdown`. **nupkg only** — it emits an advisory `Write-Host` line; cimipkg never reboots or logs anyone out itself. Ignored entirely for MSI |
 
 ## Installer-wrapper keys (nupkg only)
@@ -97,8 +99,9 @@ installs.
 | `signing_certificate` | string | — | Certificate subject substring, passed to `signtool /n` |
 | `signing_thumbprint` | string | — | Certificate SHA-1 thumbprint, passed to `signtool /sha1`. Takes precedence over the subject when both are set |
 
-`--sign-cert` and `--sign-thumbprint` on the command line override whatever
-these resolve to. Both fields are placeholder-expanded, which is the intended
+`--sign-cert` and `--sign-thumbprint` on the command line each override their
+own field. `--sign-cert` does not displace a thumbprint set in
+`build-info.yaml`; pass `--sign-thumbprint`. Both fields are placeholder-expanded, which is the intended
 way to keep certificate details out of source control — see
 [Variable Substitution](Variable-Substitution) and [Signing](Signing).
 
@@ -127,7 +130,8 @@ Several behaviours that look like they should be settings are fixed:
   `MSIFASTINSTALL=7` and `MsiLogging=voicewarmup` are always set.
 - The pending-reboot launch condition is always written unless disabled through
   a build-time environment variable (see [CLI Reference](CLI-Reference)).
-- The MSI platform is always `x64;1033`.
+- The MSI platform is `x64;1033`, or `Arm64;1033` when `product.architecture`
+  is `arm64`. There is no 32-bit output.
 - Compression is always MSZIP.
 
 ## Environment variables that change the build

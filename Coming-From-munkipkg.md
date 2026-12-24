@@ -25,7 +25,7 @@ diverge — read the second half, because the divergences are where packages bre
 | `signing_info` | `signing_certificate` / `signing_thumbprint` |
 | `MUNKIPKG_*` environment variables | `CIMIPKG_*` environment variables |
 | `.pkg` output | `.msi` output (default) |
-| `pkgbuild` + `/usr/sbin/installer` | Windows Installer via the DTF API |
+| `pkgbuild` + `/usr/sbin/installer` | Windows Installer, written through cimipkg's own `msi.dll` interop layer |
 | `pkgutil --expand` | [pkg-inspector](https://github.com/windowsadmins/pkg-inspector) |
 | Munki `pkginfo` | Cimian pkginfo, produced by `cimiimport` |
 
@@ -92,26 +92,20 @@ Also: **the working directory is not set**. On macOS you can usually get away
 with relative paths; here you cannot. Build every path from `$payloadRoot` or
 use absolute paths.
 
-### install_location does not mean what it says
+### install_location takes an absolute Windows path
 
-This is the single biggest trap for someone coming from macOS.
-
-On macOS, `install_location` is a real path and the payload lands there. On
-Windows, MSI resolves destinations through known folders, and cimipkg only knows
-two roots. A path under `%ProgramFiles%` or `%ProgramData%` maps correctly.
-**Anything else keeps only its last path segment and is placed under
-`C:\Program Files`.**
+As on macOS, `install_location` is a real path and the payload lands there. It
+must be an absolute drive path; a relative one fails the build.
 
 ```yaml
 install_location: C:\Tools\Acme
 ```
 
-installs to `C:\Program Files\Acme`, not `C:\Tools\Acme`.
-
-If you need an arbitrary destination, leave `install_location` empty — the
-payload stages to a temp directory and your postinstall copies it wherever you
-want, using `$payloadRoot`. That is also the pattern for anything under a user
-profile, which MSI cannot target at all.
+Paths under Program Files, Program Files (x86) and ProgramData use the Windows
+Installer folder properties; other paths are rooted on their own drive. For
+anything under a user profile, leave `install_location` empty so the payload
+stages to a temp directory, and copy it from your postinstall using
+`$payloadRoot`.
 
 ### Payload-free packages behave differently
 
@@ -200,8 +194,8 @@ Porting an existing munkipkg project:
 
 1. Convert `build-info.plist` to `build-info.yaml`, nesting `name`, `version`,
    `identifier`, `developer` and `description` under a `product:` block.
-2. Check `install_location`. If it is not under `%ProgramFiles%` or
-   `%ProgramData%`, either change it or empty it and copy from a postinstall.
+2. Check that `install_location` is an absolute Windows path, or empty it and
+   copy from a postinstall.
 3. Rewrite `preinstall`/`postinstall` shell scripts as `.ps1`. Replace `$3` with
    `$payloadRoot`. Remove any assumption about the working directory.
 4. Add an explicit `exit 0` at the end of each script that should not fail the

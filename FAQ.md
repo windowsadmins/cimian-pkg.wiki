@@ -10,8 +10,8 @@ consistently. The differences that matter are catalogued in
 
 ### Do I need the WiX Toolset?
 
-No. cimipkg writes MSI tables directly through the
-`WixToolset.Dtf.WindowsInstaller` managed API, which is bundled into the binary.
+No. cimipkg writes MSI tables directly through its own interop layer over
+`msi.dll` (`Services/Msi/`).
 There is no `candle`, no `light`, no `.wxs` file, and `msiexec` is never invoked
 at build time. The only external tools it shells out to are `makecab` (in-box),
 `signtool` (SDK, only if signing), `nuget` (only for `--nupkg`) and
@@ -22,19 +22,10 @@ at build time. The only external tools it shells out to are `makecab` (in-box),
 No. `build-info.yaml` is the only filename checked and YAML is the only format
 parsed.
 
-### Why did my files install to `C:\Program Files\Foo` when I asked for `C:\Tools\Foo`?
-
-Because MSI resolves destinations through known folders and cimipkg only maps
-two: `%ProgramFiles%` and `%ProgramData%`. Anything else keeps only its **last
-path segment** and is placed under `C:\Program Files`.
-
-For an arbitrary destination, leave `install_location` empty — the payload
-stages to a temp directory — and copy it where you want from a postinstall using
-`$payloadRoot`. See [Project Layout](Project-Layout).
-
 ### How do I install files into user profiles?
 
-Not through `install_location` — MSI cannot target user profiles. Stage the
+Not through `install_location` — user profiles are per-user and cannot be named
+as one destination. Stage the
 files machine-wide (or leave `install_location` empty) and fan them out from a
 postinstall. There is a complete worked example in the [Cookbook](Cookbook).
 
@@ -105,10 +96,10 @@ native command.
 
 ### Where do I find my script's output?
 
-Two places. The complete output is at
+In the sidecar log,
 `%ProgramData%\ManagedInstalls\logs\packages\<ProductName>\postinstall.log` (and
-the preinstall and uninstall equivalents). The first 200 lines are also echoed
-into the msiexec verbose log, prefixed with the action name.
+the preinstall and uninstall equivalents). Script output is not written to the
+msiexec log, which shows only the action and its return code.
 
 ### What is `$payloadRoot`?
 
@@ -185,8 +176,9 @@ the package with `CIMIAN_PKG_DISABLE_LAUNCH_CONDITIONS=1` set on the build host.
 ### Why is the install hanging for two minutes before doing anything?
 
 A payload `.exe` is held open by a running service, and `InstallValidate` is
-sitting through a Files-In-Use timeout it can never satisfy. cimipkg
-auto-injects a lock-release preamble for payload `.exe` files that stops matching
+sitting through a Files-In-Use timeout it can never satisfy. When `scripts/`
+holds at least one `.ps1`, cimipkg auto-injects a lock-release preamble for
+payload `.exe` files that stops matching
 scheduled tasks and kills instances under `%ProgramFiles%` — but a service, or a
 binary outside `%ProgramFiles%`, needs an explicit `Stop-Service` in a
 `preinstall.ps1`.

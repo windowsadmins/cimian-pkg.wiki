@@ -24,14 +24,17 @@ cimian-pkg/
 │   ├── MsiPropertyReader.cs       reads metadata back off a built MSI
 │   ├── MsiReceiptManager.cs       receipt read/write/list
 │   ├── ImportPrompter.cs          the post-build cimiimport prompt
-│   └── ZipArchiveHelper.cs        zip support for the deprecated .pkg format
+│   ├── ZipArchiveHelper.cs        zip support for the deprecated .pkg format
+│   ├── ProcessRunner.cs           runs external tools with a timeout
+│   └── Msi/                       interop layer over msi.dll
 ├── tests/
 │   ├── Cimian.Cimipkg.Tests.csproj
-│   └── *.cs                       xunit test classes
+│   ├── *.cs                       xunit test classes
+│   └── Integration/               Windows Sandbox install harness
 ├── .github/workflows/
 │   ├── ci.yml                     build and test on PR and push to main
 │   └── release.yml                tag-triggered release build
-└── LICENSE                        Apache License 2.0
+└── LICENSE                        MIT License
 ```
 
 ## Prerequisites
@@ -72,8 +75,7 @@ Assembly version, file version and product version default to
 `yyyy.MM.dd.HHmm` evaluated at build time, so a local build is stamped with the
 build minute. The release workflow overrides all of them with the tag version.
 
-Package references: `System.CommandLine` and `WixToolset.Dtf.WindowsInstaller`
-in the project file; `Microsoft.Extensions.Logging`,
+Package references: `System.CommandLine` in the project file; `Microsoft.Extensions.Logging`,
 `Microsoft.Extensions.Logging.Console` and `YamlDotNet` in
 `Directory.Build.props`, applied only for standalone builds so the project can
 also be consumed as part of a larger toolset build.
@@ -93,7 +95,7 @@ xunit with Moq for the logger dependencies. The suite covers:
 |---|---|
 | `BuildInfoTests.cs` | Manifest deserialization and placeholder expansion |
 | `ScriptProcessorTests.cs` | Placeholder patterns, header injection, hook discovery and ordering |
-| `MsiBuilderTests.cs` | Table writing, cabinet planning, custom action VBScript generation |
+| `MsiBuilderTests.cs` | Table writing, cabinet planning, custom action command line generation |
 | `SupersedeMachineryTests.cs` | The Upgrade table and supersede rows |
 | `VersionParserTests.cs` | Version classification and normalization |
 | `PackageBuilderEnvTests.cs` | `.env` and `CIMIPKG_` resolution precedence |
@@ -101,9 +103,16 @@ xunit with Moq for the logger dependencies. The suite covers:
 | `PeMachineRunnableOnTests.cs` | PE machine-type validation for signtool discovery |
 | `ImportPrompterTests.cs` | The yes/no prompt and its timeout |
 | `ZipArchiveHelperTests.cs` | Zip creation, extraction and content hashing |
+| `InstallLocationTests.cs` | `install_location` resolution and the Directory table |
+| `MsiDatabaseTests.cs` | The `msi.dll` interop layer |
+| `SelfUpdateLockReleaseTests.cs` | The injected lock-release preamble |
 
-`BuildScriptActionVbs` is deliberately public so tests can assert on the
-generated VBScript without creating an MSI database.
+`BuildScriptActionCommandLine` is deliberately public so tests can assert on the
+generated command line without creating an MSI database.
+
+`tests/Integration/` holds a Windows Sandbox harness that installs, repairs,
+upgrades and uninstalls probe packages on an image without VBScript. Its
+`README.md` has the commands.
 
 ## CI
 

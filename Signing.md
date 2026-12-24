@@ -1,8 +1,7 @@
 # Signing
 
 cimipkg signs with Authenticode via `signtool.exe`. Signing is opt-in: with no
-certificate configured, the build logs that it is skipping signing and produces
-an unsigned package.
+certificate configured, the build produces an unsigned package.
 
 ## Configuring a certificate
 
@@ -16,7 +15,9 @@ Four sources, in precedence order. The first non-empty value wins.
 | The same placeholder resolving from the process environment | — |
 
 The last three are all just "the value of the YAML field after placeholder
-expansion"; the CLI flags overwrite that value afterwards.
+expansion"; the CLI flags overwrite that value afterwards. Each flag overrides
+only its own field: `--sign-cert` does not displace a thumbprint set in
+`build-info.yaml`, so pass `--sign-thumbprint`.
 
 Between subject and thumbprint, **thumbprint takes precedence**: if both are
 set, `signtool /sha1 <thumbprint>` is used and the subject is ignored.
@@ -184,7 +185,6 @@ the certificate is missing.
 Get-AuthenticodeSignature "build\AcmeAgent-2026.09.03.msi" | Format-List Status, SignerCertificate, TimeStamperCertificate
 ```
 
-To confirm the *embedded* script carries a signature, install the MSI with
-verbose logging and look for the staged temp path in the log, or extract the
-custom action's Target column with a tool such as
-[pkg-inspector](https://github.com/windowsadmins/pkg-inspector).
+To confirm the *embedded* script carries a signature, extract the `Binary` table
+row named after the action (for example `CimianPostinstall`) with an MSI table
+tool, base64-decode it, and look for the signature block at the end.
