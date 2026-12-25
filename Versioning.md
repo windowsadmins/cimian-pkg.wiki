@@ -86,18 +86,18 @@ A version like `2026.09.03.1417` does not fit. The conversion is:
 
 `YY = year - 2000`. Then:
 
-| Condition | Result | Example |
-|---|---|---|
-| `month*100 + day <= 255` | `YY.(month*100+day).revision` | `2026.02.05.1423` → `26.205.1423` |
-| Otherwise, no revision | `YY.month.day` | `2026.09.03` → `26.9.3` |
-| Otherwise, with revision | `YY.month.(day*100 + HH)` | `2026.04.05.1423` → `26.4.514` |
-| That overflows 65535 | `YY.month.day` | — |
+Every date in every month maps to the same layout, `YY.month.(day*100 + HH)`, so
+a later date sorts higher:
 
-The first branch only applies for the first two days of January and the first
-few days of February — `month*100+day` exceeds 255 from `2.56` onward, so in
-practice most dated packages take the third branch. In that branch **the minute
-component is dropped**: `2026.04.24.1640` becomes `26.4.2416`, encoding day 24
-and hour 16 but not minute 40.
+| Input | MSI `ProductVersion` |
+|---|---|
+| `2026.02.05.1423` | `26.2.514` |
+| `2026.04.05.1423` | `26.4.514` |
+| `2026.09.03` | `26.9.300` |
+
+A version with no time counts as hour 00. **The minute component is dropped**:
+`2026.04.24.1640` becomes `26.4.2416`, encoding day 24 and hour 16 but not
+minute 40.
 
 Two consequences follow directly:
 
@@ -125,10 +125,6 @@ Each component is clamped to its field limit — major and minor to 255, patch t
 | `3.4.1-beta.2` | `3.4.1` |
 | `6000.5.4` | `255.5.4` |
 | `1.2` | `1.2.0` |
-
-A four-digit major such as `6000.5.4` passes parsing, but the MSI converter
-currently reads it as a date and emits an out-of-range `ProductVersion`
-(`4000.5.4`), so do not ship an MSI with such a version.
 
 Clamping is silent. If you ship a major version above 255, every build from 256
 onward reports `255` and MSI-level version comparison is meaningless for you —

@@ -52,8 +52,8 @@ component keys. See [Package Format](Package-Format).
 ### Why does my MSI report version `26.9.314` when I set `2026.09.03.1417`?
 
 Windows Installer's `ProductVersion` has three fields capped at 255/255/65535, so
-a date-time version has to be compressed — and in the common branch the minute
-is dropped. The original string survives in the filename and in the
+a date-time version has to be compressed — and the minute is
+dropped. The original string survives in the filename and in the
 `CIMIAN_PKG_FULL_VERSION` property. Read that one. Details in
 [Versioning](Versioning).
 

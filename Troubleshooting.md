@@ -61,9 +61,7 @@ like `2026.13.05`.
 
 **Fix.** Correct the date. Note that a four-digit major outside 2000–2100 is not
 treated as a date at all and falls through to semantic parsing, so `6000.5.4` is
-accepted (and clamped to `255.5.4` for the MSI). The MSI converter currently
-emits an out-of-range `ProductVersion` (`4000.5.4`) for this version, so do not
-ship an MSI with it.
+accepted (and clamped to `255.5.4` for the MSI).
 
 ### `build-info 'supersedes' contains a value that is not a GUID: '<value>'`
 
